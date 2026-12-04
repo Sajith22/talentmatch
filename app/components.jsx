@@ -1,8 +1,16 @@
 import Link from 'next/link';
 
 export function Tags({ values, kind }) {
-  if (!values.length) return <span className="muted">None</span>;
+  if (!values?.length) return <span className="muted">None</span>;
   return <ul className={`tags ${kind ?? ''}`}>{values.map((value) => <li key={value}>{value}</li>)}</ul>;
+}
+
+/** Matched skills, each with the CV text that proves it. */
+export function Evidence({ skills, evidence }) {
+  if (!skills?.length) return <span className="muted">None</span>;
+  return <ul className="evidence">
+    {skills.map((skill) => <li key={skill}><strong>{skill}</strong>{evidence?.[skill] && <q>{evidence[skill]}</q>}</li>)}
+  </ul>;
 }
 
 export function Pager({ page, pages, query }) {

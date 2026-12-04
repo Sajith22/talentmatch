@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync, existsSync } from 'node:fs';
 import { parse as parseCsv } from 'csv-parse/sync';
-import { parseCandidate, parseJob, parseDateRange, mergeIntervals, CONFIG } from '../lib/parse.js';
-import { score, candidateEvidence, matchSkillToken } from '../lib/matching.js';
+import { parseCandidate, parseJob, parseDateRange, mergeIntervals, CONFIG, cvForModel } from '../lib/parse.js';
+import { baselineScore, byScore, designationByOverlap, factorScores, inferExpectedYears, initialism, matchSkillToken, skillTerms } from '../lib/matching.js';
+import { buildIndexes, shortlist } from '../lib/shortlist.js';
 
 test('skill matching uses token boundaries and literal matching for symbols', () => {
   // "Java" must not match "JavaScript"
@@ -26,31 +27,20 @@ test('skill matching uses token boundaries and literal matching for symbols', ()
   assert.equal(matchSkillToken('Building apps with Node or JS', 'Node.js'), false);
 });
 
-test('alias matching: ETL matches Extract, Transform, Load through the alias list', () => {
-  const job = { id: 'test-job', title: 'Data Engineer', skills: ['ETL'], expected_years: 3 };
-  const candidate = {
-    id: 'cand-etl',
-    skills: ['Extract, Transform, Load'],
-    history: [],
-    designation: 'Data Engineer',
-    experience: 4
-  };
-  const result = score(job, candidate, candidateEvidence(candidate));
-  assert.deepEqual(result.matched, ['ETL']);
-  assert.equal(result.skillsScore, 50);
+test('baseline counts acronyms built from a skill\'s initials, both ways', () => {
+  assert.equal(initialism('Extract, Transform, Load'), 'ETL');
+  assert.equal(initialism('Test of English as a Foreign Language'), 'TOEFL');
+  assert.equal(initialism('International English Language Testing System'), 'IELTS');
+  assert.equal(initialism('Customer Service'), null, 'two-letter initialisms are too ambiguous');
+  assert.ok(skillTerms('POS Systems Operation').includes('point of sale'));
+  assert.ok(skillTerms('Heating, Ventilation, and Air Conditioning (HVAC) design and optimization').includes('HVAC'));
 
-  // Also test reverse: job requiring 'Extract, Transform, Load' matches CV with 'ETL'
-  const job2 = { id: 'test-job-2', title: 'Data Engineer', skills: ['Extract, Transform, Load'], expected_years: 3 };
-  const candidate2 = {
-    id: 'cand-etl-2',
-    skills: ['ETL'],
-    history: [],
-    designation: 'Data Engineer',
-    experience: 4
-  };
-  const result2 = score(job2, candidate2, candidateEvidence(candidate2));
-  assert.deepEqual(result2.matched, ['Extract, Transform, Load']);
-  assert.equal(result2.skillsScore, 50);
+  const job = { id: 'j', title: 'Data Engineer', skills: ['Extract, Transform, Load'] };
+  const candidate = { id: 'c', designation: 'Data Engineer', experience: 4 };
+  const result = baselineScore(job, candidate, ['Built ETL pipelines in Airflow'], 3);
+  assert.deepEqual(result.matched, ['Extract, Transform, Load']);
+  assert.equal(result.evidence['Extract, Transform, Load'], 'Built ETL pipelines in Airflow');
+  assert.ok(matchSkillToken('Managed residential mortgages', 'Mortgage'), 'plural forms match');
 });
 
 test('date parsing handles all required formats, separators, and current tokens in one table', () => {
@@ -190,32 +180,95 @@ Cash handling, point of sale`;
   assert.deepEqual(candidate.skills, ['Cash handling', 'point of sale']);
 });
 
-test('extracts inline and pipe-separated date layouts', () => {
+test('extracts inline and both pipe-separated date layouts', () => {
   const inline = parseCandidate('101', 'Example\nWork Experience\nShop\nCashier     Jan 2021 - Dec 2022');
   assert.equal(inline.designation, 'Cashier');
+  assert.equal(inline.company, 'Shop');
   assert.equal(inline.experience, 2);
-  const pipe = parseCandidate('102', 'Example\nProfessional Experience\nDirector\nCompany | City | 2020 – 2022');
-  assert.equal(pipe.company, 'Company');
-  assert.equal(pipe.experience, 3);
+
+  const titleAbove = parseCandidate('102', 'Example\nProfessional Experience\nDirector\nCompany | City | 2020 – 2022');
+  assert.equal(titleAbove.designation, 'Director');
+  assert.equal(titleAbove.company, 'Company');
+  assert.equal(titleAbove.experience, 3);
+
+  const oneLine = parseCandidate('103', [
+    'Jane Doe', 'EXPERIENCE',
+    'Software Engineer | Acme Corp | Jan 2019 – Dec 2021', '- Built services.',
+    'Data Analyst | Beta Ltd | Jan 2016 – Dec 2018', '- Analysed data.'
+  ].join('\n'));
+  assert.deepEqual(oneLine.history.map(({ title, company }) => [title, company]), [['Software Engineer', 'Acme Corp'], ['Data Analyst', 'Beta Ltd']]);
+  assert.equal(oneLine.experience, 6);
 });
 
-test('uses aliases, caps experience and records unsupported skills', () => {
+test('CV text for the model drops the name and contact block and masks contacts in the body', () => {
+  const raw = 'Jane Doe\n12 High St\n+44 20 7946 0958 | jane@example.com\n\nEXPERIENCE\nCashier          Jan 2021 – Present\nCall me on +44 20 7946 0958 or jane@example.com, www.jane.dev\n2014 - 2017';
+  const text = cvForModel(raw);
+  assert.ok(!text.includes('Jane Doe') && !text.includes('High St'));
+  assert.ok(text.includes('[phone]') && text.includes('[email]') && text.includes('[url]'));
+  assert.ok(text.includes('Cashier Jan 2021 – Present'), 'runs of spaces are collapsed');
+  assert.ok(text.includes('2014 - 2017'), 'date ranges are not mistaken for phone numbers');
+});
+
+test('baseline scoring follows 50/30/20, caps experience and records missing skills', () => {
   const job = parseJob('44719', 'Cashier\nAbout Required Skills:\n- POS Systems Operation\n- Shelf Restocking\n\nWhat We Offer');
-  const candidate = { id: '1', skills: ['POS'], history: [], designation: 'Cashier', experience: 7 };
-  const match = score(job, candidate, candidateEvidence(candidate));
-  assert.equal(match.total, 75);
-  assert.equal(match.skillsScore, 25);
-  assert.equal(match.experienceScore, 30);
-  assert.equal(match.designationScore, 20);
+  const candidate = { id: '1', designation: 'Cashier', experience: 7 };
+  const match = baselineScore(job, candidate, ['Skills: POS'], 1);
+  assert.deepEqual([match.total, match.skillsScore, match.experienceScore, match.designationScore], [75, 25, 30, 20]);
   assert.deepEqual(match.missing, ['Shelf Restocking']);
-  const weak = { id: '2', skills: ['postgraduate studies'], history: [], designation: null, experience: null };
-  assert.equal(score(job, weak, candidateEvidence(weak)).total, 0);
+  assert.match(match.reason, /^1\/2 required skills \(POS Systems Operation\); 7 yrs documented vs 1 expected; currently Cashier \(same role\)\.$/);
+  const weak = baselineScore(job, { id: '2', designation: null, experience: null }, ['postgraduate studies'], 1);
+  assert.equal(weak.total, 0);
+  assert.match(weak.reason, /no datable work history; current title unavailable/);
+});
+
+test('experience points scale below the expected years and a zero-year job gives full points', () => {
+  assert.equal(factorScores({ matchedCount: 0, requiredCount: 4, years: 2.5, expectedYears: 5, designationLabel: 'unrelated' }).experienceScore, 15);
+  assert.equal(factorScores({ matchedCount: 0, requiredCount: 4, years: 0, expectedYears: 0, designationLabel: 'unrelated' }).experienceScore, 30);
+  assert.equal(factorScores({ matchedCount: 3, requiredCount: 4, years: 9, expectedYears: 5, designationLabel: 'related' }).total, 77.5);
+});
+
+test('designation overlap treats shared stems as a match and unrelated fields as zero', () => {
+  assert.equal(designationByOverlap('Housekeeping Cleaner', 'Housekeeper'), 'same');
+  assert.equal(designationByOverlap('Cashier', 'Cashier/Customer Service'), 'same');
+  assert.equal(designationByOverlap('Healthcare Data Analyst', 'Business Data Analyst'), 'same');
+  assert.equal(designationByOverlap('Regional Facilities Manager', 'Facilities Engineer'), 'related');
+  assert.equal(designationByOverlap('Cashier', 'Mechanical Engineer'), 'unrelated');
+  assert.equal(designationByOverlap('Cashier', null), 'unrelated');
+});
+
+test('one expected-years rule: seniority words in the title', () => {
+  assert.equal(inferExpectedYears('Cashier').years, 1);
+  assert.equal(inferExpectedYears('Housekeeping Cleaner').years, 1);
+  assert.equal(inferExpectedYears('Healthcare Data Analyst').years, 3);
+  assert.equal(inferExpectedYears('Regional Facilities Manager').years, 5);
+  assert.equal(inferExpectedYears('Sales Director, ProductFE').years, 8);
+});
+
+test('ties break on skills, then shortlist relevance, then candidate ID', () => {
+  const rows = [
+    { candidateId: '9', total: 80, skillsScore: 40, shortlistScore: 1.2 },
+    { candidateId: '2', total: 80, skillsScore: 40, shortlistScore: 1.5 },
+    { candidateId: '1', total: 80, skillsScore: 30 },
+    { candidateId: '5', total: 90, skillsScore: 20 }
+  ].sort(byScore);
+  assert.deepEqual(rows.map(({ candidateId }) => candidateId), ['5', '2', '9', '1']);
+});
+
+test('shortlist combines CV relevance with title relevance', () => {
+  const candidates = [
+    { id: '1', designation: 'Paralegal', text: 'Drafted contracts and legal research for a law firm.' },
+    { id: '2', designation: 'Data Analyst', text: 'privacy information management data privacy information governance privacy' },
+    { id: '3', designation: 'Chef', text: 'Cooked meals.' }
+  ];
+  const job = { title: 'Paralegal, Privacy and Information Management', skills: ['Legal Research', 'Data Privacy'] };
+  const picked = shortlist(buildIndexes(candidates), job, 2).map(({ id }) => id);
+  assert.deepEqual(picked.sort(), ['1', '2']);
 });
 
 test('extracts a job title from the first sentence', () => {
   const job = parseJob('46795', 'We are seeking a Paralegal, Privacy and Information Management to join our team.\nRequired Skills\n- Legal Research');
   assert.equal(job.title, 'Paralegal, Privacy and Information Management');
-  assert.equal(job.expected_years, 3);
+  assert.deepEqual(job.skills, ['Legal Research']);
 });
 
 test('results/top10.csv contains exactly 100 rows, 10 per job, ranks 1 to 10 with exact column order', () => {
