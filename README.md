@@ -2,7 +2,7 @@
 
 A recruitment app in which an AI matching agent ranks 472 CVs against 10 job descriptions. Each candidate gets a score out of 100 (skills 50, experience 30, designation 20), the job's inferred expected years, matched and missing skills **with the CV quote that proves each match**, and a one-line reason.
 
-**Live app:** _add the deployed URL here_ (login: `reviewer` / password shared privately)
+**Live app:** https://talentmatch-jet.vercel.app (login: `reviewer` / password shared privately)
 
 Built with Next.js 16 (App Router), Node.js 24, PostgreSQL (`pg` when hosted; embedded PGlite locally) and Groq (`openai/gpt-oss-120b`) through an OpenAI-compatible API.
 
