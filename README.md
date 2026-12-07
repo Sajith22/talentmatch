@@ -111,13 +111,29 @@ The baseline ranks everyone outside the shortlist, takes over when `LLM_ENABLED=
 
 ## Comparing the two approaches
 
-> **Status (2026-12-04): the full agent run is in progress.** Groq's free tier allows roughly 200K tokens a day, and scoring 30 shortlisted CVs for each of 10 jobs needs about 480K. The first full run stopped on the daily quota after 4 jobs. It saved nothing, and its judgments are cached, so the next run picks up where it stopped. Until it finishes, the committed `results/top10.csv` has the **agent's ranking for Cashier (44719) only and the rule baseline for the other nine jobs**. This section will compare the two approaches once all ten jobs are scored.
+The full agent run finished on 2026-12-07. All 10 jobs have 30 agent-scored candidates each (300 LLM judgments, none falling back to rules). Groq's free tier allows roughly 200K tokens a day, so the run was spread over four days; cached judgments let each day resume where the last stopped. Every number below is from the database (`matches.rank` vs `matches.baseline_rank`).
 
-What the partial runs already show:
+| Job | Expected years: rule → agent | Top-10 overlap | Best score: baseline → agent | Baseline #1's rank under the agent |
+|---|---|---|---|---|
+| Healthcare Data Analyst | 3 → 3 | 5/10 | 70.83 → 79.58 | 6 |
+| Senior Mechanical/HVAC Engineer | 5 → 6 | 6/10 | 58.33 → 81.67 | 3 |
+| IELTS Teacher | 3 → 3 | 9/10 | 65.00 → 70.00 | 5 |
+| Failure Analysis Engineer | 3 → 3 | 4/10 | 61.43 → 90.00 | 7 |
+| Regional Facilities Manager | 5 → 6 | 8/10 | 75.00 → 85.00 | 1 |
+| Retail Mortgage Loan Closer | 3 → 3 | 6/10 | 82.35 → 81.18 | 2 |
+| Sales Director, ProductFE | 8 → 8 | 3/10 | 82.86 → 92.86 | 19 |
+| Cashier | 1 → 0 | 7/10 | 90.00 → 100 | 10 |
+| Paralegal, Privacy and Information Management | 3 → 2 | 6/10 | 57.69 → 73.08 | 2 |
+| Housekeeping Cleaner | 1 → 0 | 8/10 | 83.33 → 100 | 2 |
 
-- **Expected years from the agent** differ from the title rule where the description adds information: Senior Mechanical/HVAC Engineer 6 (rule: 5), Cashier 0 (rule: 1), Healthcare Data Analyst 3, IELTS Teacher 3.
-- **No invented skills.** In the Cashier run, every skill the model claimed came with a quote that was found in the CV, so no claim was dropped as unverified.
-- **Equivalent wording is caught.** The agent credits skills that the baseline's token matching misses, such as "operated the point-of-sale terminal" for *POS Systems Operation*. Agent totals therefore run higher than the baseline's on the jobs scored so far (best scores: Healthcare Data Analyst 79.58 vs 70.83 for the baseline).
+What this shows:
+
+- **The two approaches agree on about 60% of each top 10** (62 of 100 places), and the baseline's #1 stays in the agent's top 3 for 5 of 10 jobs. They are not ranking different populations; the agent reorders the strongest group.
+- **The agent credits equivalent wording the baseline misses.** Best scores rise on 9 of 10 jobs, most where skills are phrased as long descriptions: Failure Analysis Engineer 61 → 90 ("Strong analytical thinking and problem-solving abilities"), HVAC Engineer 58 → 82 ("Building services engineering"). Token matching cannot see that "operated the point-of-sale terminal" shows *POS Systems Operation*; the agent can, and must quote the line.
+- **The claims are grounded.** Of 1,611 skills the model marked as shown, 21 (1.3%) came with a quote that was not found in the CV and were dropped as unverified; 1,590 count, each with its quote stored and shown in the UI.
+- **Designation is judged by meaning, not words.** The Sales Director case is the largest change: the baseline's #1 is a *Sales Manager* (word overlap with "Sales Director"), whom the agent labels *related* (10/20) and ranks 19th, behind two candidates whose current title is *Director of Sales* (*same*, 20/20).
+- **Expected years** match the title rule on 5 jobs and differ by one year on 5, where the description adds information (entry-level Cashier and Cleaner 0, Paralegal 2, senior HVAC and Facilities roles 6).
+- **The shortlist is the agent's main limit.** For 5 jobs, 1 to 3 of the baseline's top 10 were outside the BM25 shortlist of 30, so the agent never saw them; they keep their rule score and rank below the 30 agent-scored CVs. A larger shortlist (or a union of BM25 and baseline top 10) would close this, at more tokens per job.
 
 ## Database tables
 
